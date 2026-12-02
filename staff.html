@@ -417,6 +417,17 @@ svg.m.lip{color:var(--lip)}svg.m.retouch{color:var(--retouch)}
 #bookForm .opts{display:grid;grid-template-columns:1fr 1fr}
 #bookForm .opts span{justify-content:center;width:100%}
 #bookForm [aria-invalid="true"]{outline:2px solid var(--alert);outline-offset:0}
+#bookForm .seg2{display:grid;grid-template-columns:1fr 1fr}
+.hits{display:grid;gap:6px}
+.hit,.picked{display:grid;grid-template-columns:40px minmax(0,1fr);gap:12px;align-items:center;width:100%;min-height:58px;padding:8px 12px;border:0;border-radius:var(--r-md);background:var(--well);text-align:left;color:inherit}
+.picked{grid-template-columns:40px minmax(0,1fr) auto;background:var(--vio-soft)}
+.hit .av,.picked .av{width:40px;height:40px;font-size:14px;background:var(--panel)}
+.hit b,.picked b{display:block;font-size:14.5px;font-weight:700;overflow-wrap:anywhere}
+.hit small,.picked small{display:block;font-size:12px;color:var(--sub);margin-top:1px;overflow-wrap:anywhere}
+.hit small.r,.picked small.r{color:var(--alert);font-weight:700}
+.hint{margin:0;font-size:12.5px;color:var(--sub);line-height:1.6}
+.chk{display:flex;align-items:center;gap:10px;min-height:var(--tap);font-size:14px;font-weight:700}
+.chk input{width:22px;height:22px;accent-color:var(--vio);flex:none}
 /* 色を変える（メニューの中） */
 .themes{display:grid;grid-template-columns:repeat(5,1fr);gap:12px 6px}
 .themes button{border:0;background:transparent;display:grid;justify-items:center;gap:5px;font-size:12px;font-weight:700;color:var(--ink);min-height:var(--tap);padding:0}
@@ -483,7 +494,8 @@ svg.m.lip{color:var(--lip)}svg.m.retouch{color:var(--retouch)}
 <dialog class="sheet" id="sheet" aria-labelledby="sheetTitle"><div class="sheet-in" id="sheetBody"></div></dialog>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden><span id="toastText"></span><button type="button" id="toastBtn" hidden></button></div>
 
-<script src="staff.logic.js"></script>
+<!-- ?v= は staff.logic.js の中身の印（sha1 の先頭8文字）。中身を変えたら変える＝スマホに残った古い計算ファイルを読まない（tests/staff_manual_booking.test.mjs が見張る） -->
+<script src="staff.logic.js?v=69cce6ce"></script>
 <script>
 "use strict";
 var L = window.StaffLogic;
@@ -863,7 +875,7 @@ function calHtml(byDay, today, small){
    管理画面の「電話予約を登録する」と同じ RPC create_manual_reservation を使う（新しい DB の変更なし）。
    line_uid を入れない＝お客様に LINE は届かない。席数・同じ担当の重なり・料金と時間は DB が決める。
    休み・不在と重なるときは、注意を出して「もう一度押す」で入れる（管理画面の確認ダイアログの代わり）。 */
-var BOOK_OPTS = null, BOOK_ARMED = null;
+var BOOK_OPTS = null, BOOK_ARMED = null, BOOK_MODE = "friend", BOOK_PICK = null, BOOK_HITS = [], bookTimer = null, BOOK_QSEQ = 0;
 function loadBookOpts(){
   if (BOOK_OPTS && BOOK_OPTS.store === S.store) return Promise.resolve(BOOK_OPTS);
   var at = S.store;
@@ -876,7 +888,9 @@ function loadBookOpts(){
 }
 // pre：次回予約のときに入れておく値（名前・電話・担当・区分）
 function openBooking(pre){
-  pre = pre || {}; BOOK_ARMED = null;
+  pre = pre || {}; BOOK_ARMED = null; BOOK_PICK = pre.pick || null; BOOK_HITS = [];
+  // エルメと同じく、最初は「LINE の友だちから選ぶ」。次回予約で元の予約が LINE なしなら手入力から
+  BOOK_MODE = pre.mode || "friend";
   var today = L.ymd(new Date()), mine = S.artists.filter(function(a){ return S.myArtists.indexOf(a.id) !== -1; });
   var artist = pre.artist || (mine.length === 1 ? mine[0].id : "");
   var date = pre.date !== undefined ? pre.date : (S.selDay && S.selDay >= today ? S.selDay : "");
@@ -887,6 +901,12 @@ function openBooking(pre){
   };
   var h = sheetHead(pre.title || "予約を入れる", pre.sub || "電話予約・次回予約") +
     '<form class="form" id="bookForm" novalidate>' +
+    '<div class="field" id="bkWho"><span class="lab" id="lb-who">お客様<span class="req">必須</span></span>' +
+      '<span class="seg2" role="group" aria-labelledby="lb-who"><button type="button" data-act="bk-mode" data-val="friend" aria-pressed="' + (BOOK_MODE === "friend") + '">LINE の友だち</button><button type="button" data-act="bk-mode" data-val="manual" aria-pressed="' + (BOOK_MODE !== "friend") + '">友だちでない</button></span>' +
+      '<div id="bkFind" class="field"' + (BOOK_MODE === "friend" && !BOOK_PICK ? "" : " hidden") + '><label class="sr" for="bkQ">お客様を探す</label><input id="bkQ" type="search" enterkeyhint="search" autocomplete="off" maxlength="50" placeholder="名前・LINE 名・電話番号で探す"><div class="hits" id="bkHits" aria-live="polite"></div></div>' +
+      '<div id="bkPicked"' + (BOOK_MODE === "friend" && BOOK_PICK ? "" : " hidden") + '></div>' +
+      '<label class="chk" id="bkNotifyRow"' + (BOOK_MODE === "friend" && BOOK_PICK ? "" : " hidden") + '><input type="checkbox" id="bkNotify" checked>予約確定メッセージを LINE で送る</label>' +
+    "</div>" +
     '<div class="field"><label for="bkName">お客様のお名前<span class="req">必須</span></label><input id="bkName" maxlength="100" autocomplete="off" aria-required="true" placeholder="例）山田 花子" value="' + esc(pre.name || "") + '"></div>' +
     '<div class="field"><label for="bkKana">フリガナ</label><input id="bkKana" maxlength="100" autocomplete="off" placeholder="例）ヤマダ ハナコ" value="' + esc(pre.furigana || "") + '"></div>' +
     '<div class="field"><label for="bkPhone">電話番号</label><input id="bkPhone" type="tel" inputmode="tel" maxlength="20" autocomplete="off" placeholder="例）090-1234-5678" value="' + esc(pre.phone || "") + '"></div>' +
@@ -900,8 +920,9 @@ function openBooking(pre){
     '<div class="field"><label for="bkMemo">メモ（任意）</label><textarea id="bkMemo" maxlength="500" placeholder="例）電話で受付。前回より少し濃いめ希望">' + esc(pre.memo || "") + "</textarea></div>" +
     '<div class="warnbox" id="bkWarn" role="alert" hidden></div>' +
     '<div class="err" id="bkErr" role="alert"></div><button type="submit" class="cta" id="bkSubmit">この内容で予約を入れる</button>' +
-    '<p class="fine">ここで入れた予約は、お客様に LINE で届きません。日時はお電話や対面でお伝えください。</p></form>';
+    '<p class="fine" id="bkFine"></p></form>';
   openSheet("booking", null, h);
+  renderPicked(); bookFine();
   loadBookOpts().then(function(){ if (SHEET.type === "booking") fillBookMenus(pre.menu); })
     .catch(function(e){ var er = $("bkErr"); if (er) er.textContent = "メニューを読み込めませんでした。" + errOf(e); });
 }
@@ -913,16 +934,69 @@ function fillBookMenus(keep){
     list.map(function(m){ return '<option value="' + esc(m.id) + '"' + (m.id === cur ? " selected" : "") + ">" + esc(m.name) + "</option>"; }).join("");
   sel.disabled = !list.length;
 }
+/* お客様を選ぶ（エルメの「予約を追加するお客様」と同じ形）。検索は DB の search_booking_customers＝この店で見てよい人だけ出る */
+function bookSearch(now){
+  clearTimeout(bookTimer);
+  var q = L.bookingSearchText($("bkQ") && $("bkQ").value), box = $("bkHits");
+  if (!box) return;
+  var er = $("bkErr"); if (er && er.parentNode && er.parentNode.id === "bkFind"){ er.textContent = ""; $("bkQ").removeAttribute("aria-invalid"); }
+  if (!q){ BOOK_HITS = []; box.innerHTML = ""; return; }
+  bookTimer = setTimeout(function(){
+    var seq = ++BOOK_QSEQ, at = S.store;
+    box.innerHTML = '<p class="hint">探しています…</p>';
+    sbRpc("search_booking_customers", { p_store: S.store, p_q: q }).then(function(rows){
+      if (seq !== BOOK_QSEQ || at !== S.store || !$("bkHits")) return;
+      BOOK_HITS = rows || [];
+      $("bkHits").innerHTML = BOOK_HITS.length ? BOOK_HITS.map(function(r, i){
+        var c = L.bookingCandidate(r);
+        return '<button type="button" class="hit" data-act="bk-pick" data-i="' + i + '"><span class="av">' + esc(c.initial) + picImg(r.picture_url) + '</span><span><b>' + esc(c.title) + "</b><small>" + esc(c.sub) + "</small>" + (c.blocked ? '<small class="r">LINE をブロック中（メッセージは届きません）</small>' : "") + "</span></button>";
+      }).join("") : '<p class="hint">見つかりませんでした。エルメだけで予約していた方は、まだ出ないことがあります。「友だちでない」を選ぶと手で入れられます。</p>';
+    }).catch(function(e){ if (seq === BOOK_QSEQ && $("bkHits")) $("bkHits").innerHTML = '<p class="hint">探せませんでした。' + esc(errOf(e)) + "</p>"; });
+  }, now ? 0 : 300);
+}
+function renderPicked(){
+  var box = $("bkPicked"); if (!box) return;
+  if (!BOOK_PICK){ box.innerHTML = ""; return; }
+  var c = L.bookingCandidate(BOOK_PICK);
+  box.innerHTML = '<div class="picked"><span class="av">' + esc(c.initial) + picImg(BOOK_PICK.picture_url) + '</span><span><b>' + esc(c.title) + "</b><small>" + esc(c.sub) + "</small>" + (c.blocked ? '<small class="r">LINE をブロック中（メッセージは届きません）</small>' : "") + '</span><button type="button" class="cta quiet sm" data-act="bk-unpick">選び直す</button></div>';
+  var n = $("bkNotify"); if (n){ n.disabled = c.blocked; if (c.blocked) n.checked = false; }
+}
+function bookFine(){
+  var f = $("bkFine"); if (!f) return;
+  var linked = BOOK_MODE === "friend" && BOOK_PICK, send = linked && $("bkNotify") && $("bkNotify").checked;
+  f.textContent = !linked ? "この予約は LINE とつながらないので、お客様に LINE は届きません。日時はお電話や対面でお伝えください。"
+    : BOOK_PICK.blocked ? "このお客様は LINE をブロックしているため、メッセージは届きません。日時はお電話や対面でお伝えください。"
+    : send ? "選んだお客様の LINE に予約確定メッセージが届きます。予約ページから入った予約と同じ扱いになります。"
+    : "LINE とはつなぎますが、確定メッセージは送りません。予約ページから入った予約と同じ扱いになります。";
+}
+function setBookMode(mode){
+  BOOK_MODE = mode === "manual" ? "manual" : "friend";
+  document.querySelectorAll('#bookForm [data-act="bk-mode"]').forEach(function(b){ b.setAttribute("aria-pressed", String(b.getAttribute("data-val") === BOOK_MODE)); });
+  $("bkFind").hidden = BOOK_MODE !== "friend" || !!BOOK_PICK; $("bkPicked").hidden = BOOK_MODE !== "friend" || !BOOK_PICK; $("bkNotifyRow").hidden = BOOK_MODE !== "friend" || !BOOK_PICK;
+  bookFine(); bookReset();
+}
+// 選んだ人の名前・フリガナ・電話を自動で入れる（エルメの「すでに情報が登録されている場合、自動入力する」）
+function pickBookCustomer(r){
+  if (!r) return;
+  var nm = r.customer_name || r.line_display_name || "";
+  if (nm) $("bkName").value = nm;
+  if (r.furigana) $("bkKana").value = r.furigana;
+  if (r.phone) $("bkPhone").value = r.phone;
+  if (r.customer_id){ BOOK_PICK = r; renderPicked(); setBookMode("friend"); }
+  else { BOOK_PICK = null; renderPicked(); setBookMode("manual"); toast("LINE なしの過去の予約から入れました。"); }
+  var e = $("bkErr"); if (e) e.textContent = "";
+}
 function bookReset(){ BOOK_ARMED = null; var w = $("bkWarn"), b = $("bkSubmit"); if (w) w.hidden = true; if (b){ b.classList.remove("arm"); b.textContent = "この内容で予約を入れる"; } }
 function submitBooking(f){
   var err = $("bkErr"), btn = $("bkSubmit"); if (btn.disabled) return;
   var checked = function(n){ var x = f.querySelector('input[name="' + n + '"]:checked'); return x ? x.value : ""; };
   var built = L.buildManualBooking({ name: $("bkName").value, furigana: $("bkKana").value, phone: $("bkPhone").value, artist: $("bkArtist").value, menu: $("bkMenu").value,
-    date: $("bkDate").value, time: $("bkTime").value, treatment: checked("bkTreat"), type: checked("bkType"), memo: $("bkMemo").value }, S.store);
+    date: $("bkDate").value, time: $("bkTime").value, treatment: checked("bkTreat"), type: checked("bkType"), memo: $("bkMemo").value,
+    mode: BOOK_MODE, customer: BOOK_PICK && BOOK_PICK.customer_id, notify: $("bkNotify").checked }, S.store);
   f.querySelectorAll('[aria-invalid="true"]').forEach(function(x){ x.removeAttribute("aria-invalid"); });
   if (built.error){
     // まちがった欄のすぐ下に出し、その欄へ移る（画面の外にあっても気づける）
-    var FIELD = { name: "bkName", furigana: "bkKana", phone: "bkPhone", artist: "bkArtist", menu: "bkMenu", date: "bkDate", time: "bkTime", memo: "bkMemo" }[built.field], target = FIELD ? $(FIELD) : null;
+    var FIELD = { name: "bkName", furigana: "bkKana", phone: "bkPhone", artist: "bkArtist", menu: "bkMenu", date: "bkDate", time: "bkTime", memo: "bkMemo", customer: "bkQ" }[built.field], target = FIELD ? $(FIELD) : null;
     err.textContent = built.error;
     if (target){ target.setAttribute("aria-invalid", "true"); target.closest(".field").appendChild(err); target.focus(); target.scrollIntoView({ block: "center" }); }
     return;
@@ -942,12 +1016,13 @@ function submitBooking(f){
       var w = $("bkWarn"); w.innerHTML = "<b>" + esc(warn) + "</b><span>このままでよければ、もう一度押してください。</span>"; w.hidden = false; return;
     }
     btn.textContent = "予約を入れています…";
-    return sbRpc("create_manual_reservation", p).then(function(){
+    return sbRpc("create_staff_reservation", p).then(function(res){
       var day = p.p_start.slice(0, 10), when = jpDate(day) + " " + p.p_start.slice(11, 16);
+      var how = res && res.notify ? "お客様の LINE に確定メッセージを送りました。" : res && res.line ? "LINE とつなぎました（メッセージは送っていません）。" : "";
       $("sheet").close();
       S.calMonth = day.slice(0, 7); S.selDay = day; S.resvView = "day";
       if (S.myArtists.indexOf(p.p_artist) === -1) S.resvMine = false;
-      toast(when + " に予約を入れました。");
+      toast(when + " に予約を入れました。" + how);
       if (S.tab === "resv"){ $("resvBody").innerHTML = '<div class="skel"></div>'; loadCal(); } else showTab("resv");
       if (day === L.ymd(new Date())) loadToday();
     });
@@ -955,6 +1030,20 @@ function submitBooking(f){
     var er = $("bkErr"); if (er) er.textContent = L.bookingErrorText((e && e.code || "") + " " + (e && e.message || ""));
     bookReset(); btn.disabled = false;
   });
+}
+
+// 次回予約：元の予約のお客様をそのまま引き継ぐ（LINE がつながっていれば、その人を選んだ状態で開く）
+function openNextBooking(nr){
+  var base = { title: "次回予約を入れる", sub: L.honor(nr.customer_name), name: nr.customer_name, phone: nr.phone,
+    artist: S.artists.some(function(a){ return a.id === nr.artist_id; }) ? nr.artist_id : "", treatment: "retouch", date: "" };
+  if (!nr.line_uid){ base.mode = "manual"; openBooking(base); return; }
+  sbGet("customers?select=id,line_display_name,picture_url,unfollowed_at&tenant_id=eq." + encodeURIComponent(S.tenant) + "&line_uid=eq." + encodeURIComponent(nr.line_uid) + "&limit=1")
+    .then(function(rows){
+      var c = rows && rows[0];
+      if (c) base.pick = { customer_id: c.id, line_display_name: c.line_display_name, picture_url: c.picture_url, blocked: !!c.unfollowed_at, customer_name: nr.customer_name, phone: nr.phone, last_start_at: nr.start_at };
+      else base.mode = "manual";
+      openBooking(base);
+    }).catch(function(){ base.mode = "manual"; openBooking(base); });
 }
 
 /* ---------- 予約の詳細＋施術メモ（シート） ---------- */
@@ -1325,9 +1414,12 @@ document.addEventListener("click", function(ev){
     case "sale-for": $("sheet").close(); S.sales.sel = id; showTab("sales"); break;
     case "resv-mine": S.resvMine = val === "true"; renderResv(); break;
     case "book-open": openBooking(); break;
+    case "bk-mode": setBookMode(val); if (val === "friend" && !BOOK_PICK && $("bkQ")) $("bkQ").focus(); break;
+    case "bk-pick": pickBookCustomer(BOOK_HITS[+el.getAttribute("data-i")]); break;
+    case "bk-unpick": BOOK_PICK = null; renderPicked(); setBookMode("friend"); if ($("bkQ")){ $("bkQ").value = ""; $("bkHits").innerHTML = ""; $("bkQ").focus(); } break;
     case "book-next":
       var nr = findResv(id); if (!nr) break;
-      openBooking({ title: "次回予約を入れる", sub: L.honor(nr.customer_name) + " ・ お客様に LINE は届きません", name: nr.customer_name, phone: nr.phone, artist: S.artists.some(function(a){ return a.id === nr.artist_id; }) ? nr.artist_id : "", treatment: "retouch", date: "" });
+      openNextBooking(nr);
       break;
     case "cal-month": S.calMonth = L.addMonths(S.calMonth, +val); S.selDay = S.calMonth === L.ymd(new Date()).slice(0, 7) ? L.ymd(new Date()) : S.calMonth + "-01"; $("resvBody").innerHTML = '<div class="skel"></div>'; loadCal(); break;
     case "sel-day": S.selDay = val; S.resvView = "day"; renderResv(); window.scrollTo({ top: 0, behavior: "smooth" }); break;
@@ -1362,6 +1454,7 @@ document.addEventListener("input", function(ev){
   if (ev.target && ev.target.id === "vividRange"){ setTheme({ h: THEME.h, v: +ev.target.value }); return; }
   var t = ev.target; if (!t) return;
   if (t.closest && t.closest("#bookForm")) bookReset();
+  if (t.id === "bkQ") bookSearch(false);
   if (t.id === "replySearch"){ S.replyQuery = t.value; clearTimeout(searchTimer); searchTimer = setTimeout(function(){ loadConvs().then(function(){ var i = $("replySearch"); if (i){ i.focus(); var v = i.value; i.value = ""; i.value = v; } }); }, 350); }
   if (t.id === "saleAmount"){
     var sid = $("saleForm").getAttribute("data-id"), sel = S.sales.unchecked.filter(function(v){ return v.id === sid; })[0];
@@ -1374,6 +1467,7 @@ document.addEventListener("change", function(ev){
   var t = ev.target; if (!t) return;
   if (t.id === "shiftArtistSel"){ S.shiftArtist = t.value; loadShift(); }
   if (t.id === "bkArtist") fillBookMenus();
+  if (t.id === "bkNotify") bookFine();
   if (t.id === "bkMenu" && t.value){ var mo = t.options[t.selectedIndex], tr = $("bookForm").querySelector('input[name="bkTreat"][value="' + L.bookingTreatmentForMenu(mo && mo.textContent) + '"]'); if (tr) tr.checked = true; }
   if (t.closest && t.closest("#bookForm")) bookReset();
   if (t.id === "storeSel"){
@@ -1440,6 +1534,8 @@ document.addEventListener("submit", function(ev){
       .catch(function(e){ $("saleErr").textContent = errOf(e); b3.disabled = false; });
   }
 });
+// お客様を探す欄で Enter を押しても、予約は送らずにすぐ探す
+document.addEventListener("keydown", function(ev){ if (ev.key === "Enter" && ev.target && ev.target.id === "bkQ"){ ev.preventDefault(); bookSearch(true); } });
 // プロフィール写真が読めなかったら消す（頭文字が見える）
 document.addEventListener("error", function(ev){ var t = ev.target; if (t && t.classList && t.classList.contains("avi")) t.remove(); }, true);
 $("sheet").addEventListener("close", function(){ SHEET = { type: null, id: null }; disarm(); });
