@@ -325,6 +325,79 @@
   }
 
 
+  // ===== 予約を入れる（電話予約・次回予約）2026-12-02 =====
+  // 管理画面の「電話予約を登録する」（openManualBooking / submitManualBooking）と同じ RPC create_manual_reservation を使う。
+  // line_uid は入れない＝お客様に LINE は届かない。席数・同じ担当の重なり・料金と時間の計算は DB 側で決まる。
+  // メニュー名から区分（新規／リタッチ）を決める。予約ページ・管理画面（mbTreatmentForMenu）と同じ判定。
+  function bookingTreatmentForMenu(name) {
+    var n = String(name || "");
+    return (n.indexOf("再来") >= 0 || n.indexOf("リタッチ") >= 0 || /[2２]回目/.test(n)) ? "retouch" : "new";
+  }
+  // 担当に合うメニューだけ（担当できる組み合わせ artist_menus にあるもの）。担当が未選択なら空。
+  function bookingMenus(menus, pairs, artistId) {
+    if (!artistId) return [];
+    var ok = {};
+    (pairs || []).forEach(function (p) { if (p && p.artist_id === artistId) ok[p.menu_id] = 1; });
+    return (menus || []).filter(function (m) { return m && ok[m.id]; });
+  }
+  // 入力 → RPC に渡す中身。だめなら { error: 日本語 }。now は「過去の日時」を止めるため（テスト用に渡せる）
+  function buildManualBooking(i, storeId, now) {
+    i = i || {};
+    var name = String(i.name || "").trim(), phone = String(i.phone || "").trim(), date = String(i.date || ""), time = String(i.time || "");
+    if (!storeId) return { error: "店が決まっていません。メニューから店を選んでください。", field: "store" };
+    if (!name) return { error: "お客様のお名前を入れてください。", field: "name" };
+    if (name.length > 100) return { error: "お名前は100文字までです。", field: "name" };
+    if (String(i.furigana || "").trim().length > 100) return { error: "フリガナは100文字までです。", field: "furigana" };
+    if (phone && !/^[0-9０-９+＋\-－ー()（）\s]{6,20}$/.test(phone)) return { error: "電話番号は数字とハイフンで入れてください。", field: "phone" };
+    if (!i.artist) return { error: "担当を選んでください。", field: "artist" };
+    if (!i.menu) return { error: "メニューを選んでください。", field: "menu" };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { error: "日にちを入れてください。", field: "date" };
+    if (!/^\d{2}:\d{2}$/.test(time)) return { error: "時刻を入れてください。", field: "time" };
+    var start = date + "T" + time + ":00+09:00", t = Date.parse(start);
+    if (!isFinite(t)) return { error: "日にちか時刻が正しくありません。", field: "date" };
+    if (t < (now ? new Date(now).getTime() : Date.now())) return { error: "過ぎた日時には入れられません。日にちと時刻を確かめてください。", field: "date" };
+    var treatment = i.treatment === "retouch" ? "retouch" : i.treatment === "new" ? "new" : null;
+    var type = i.type === "monitor" ? "monitor" : i.type === "normal" ? "normal" : null;
+    if (!treatment) return { error: "区分（新規かリタッチか）を選んでください。", field: "treatment" };
+    if (!type) return { error: "料金の種類を選んでください。", field: "type" };
+    if (String(i.memo || "").trim().length > 500) return { error: "メモは500文字までです。", field: "memo" };
+    return { payload: {
+      p_store: storeId, p_artist: i.artist, p_menu: i.menu, p_customer_name: name, p_start: start,
+      p_treatment_type: treatment, p_reservation_type: type,
+      p_phone: phone || null, p_furigana: String(i.furigana || "").trim() || null, p_memo: String(i.memo || "").trim() || null
+    } };
+  }
+  // 施術の長さ（担当×メニューの決まり。無ければ DB と同じ 60 分）
+  function bookingDuration(pair, treatment) {
+    var d = pair && (treatment === "retouch" ? pair.duration_retouch_min : pair.duration_new_min);
+    return d == null || !isFinite(Number(d)) || Number(d) <= 0 ? 60 : Number(d);
+  }
+  // 休み・不在と重なるか（管理画面 calendarBookingTimeOffWarning と同じ判定）
+  function timeOffHit(rows, artistId, startIso, minutes) {
+    var s = Date.parse(startIso), e = s + Number(minutes || 60) * 60000;
+    if (!isFinite(s)) return null;
+    return (rows || []).filter(function (o) { return o && o.artist_id === artistId && Date.parse(o.start_at) < e && Date.parse(o.end_at) > s; })[0] || null;
+  }
+  function timeOffOverlaps(rows, artistId, startIso, minutes) { return !!timeOffHit(rows, artistId, startIso, minutes); }
+  // 重なった休みの言い方（例：「12/10(木) 13:00〜15:00 の休み・不在」・終日なら「終日」）
+  function timeOffWhen(o) {
+    if (!o) return "";
+    var day = dayLabel(ymd(o.start_at)), t = o.all_day ? "終日" : hhmm(o.start_at) + "〜" + hhmm(o.end_at);
+    return day + " " + t + (o.label ? "（" + String(o.label).slice(0, 50) + "）" : "");
+  }
+  // 予約を入れられなかったときの言葉（管理画面 mbReason 相当。重なり・満席・権限なし を先に見る）
+  function bookingErrorText(code) {
+    var c = String(code || "");
+    if (/no_overlap_per_artist|exclusion|overlap|23P01/i.test(c)) return "同じ担当の予約と時間が重なっています。時刻か担当を変えてください。";
+    if (c.indexOf("seat_full") !== -1) return "その時間は席が埋まっています（満席）。時刻を変えてください。";
+    if (/forbidden/.test(c)) return "この店で予約を入れる権限がありません。管理者に頼んでください。";
+    if (c.indexOf("artist_menu_not_allowed") !== -1) return "この担当では、そのメニューを受けられません。";
+    if (c.indexOf("artist_not_in_store") !== -1) return "その担当はこの店にいません。選び直してください。";
+    if (c.indexOf("menu_not_in_tenant") !== -1) return "そのメニューはこの店では使えません。選び直してください。";
+    if (c.indexOf("store_not_found") !== -1) return "店が見つかりません。開き直してください。";
+    return errorText(c);
+  }
+
   // LINE のプロフィール写真の住所として受けてよいか（管理画面 chatProfileAvatar と同じ決まり）。だめなら ""。
   function safePictureUrl(u) {
     if (typeof u !== "string" || u.length > 2048 || /\s/.test(u)) return "";
@@ -383,6 +456,8 @@
     menuKind: menuKind, menuTag: menuTag, addMonths: addMonths, monthLabel: monthLabel, monthShort: monthShort, monthCells: monthCells, monthRange: monthRange,
     shiftForDay: shiftForDay, buildShiftDays: buildShiftDays, submissionLabel: submissionLabel, yen: yen,
     PAY_METHODS: PAY_METHODS, DIFF_REASONS: DIFF_REASONS, buildCheckout: buildCheckout,
+    bookingTreatmentForMenu: bookingTreatmentForMenu, bookingMenus: bookingMenus, buildManualBooking: buildManualBooking,
+    bookingDuration: bookingDuration, timeOffOverlaps: timeOffOverlaps, timeOffHit: timeOffHit, timeOffWhen: timeOffWhen, bookingErrorText: bookingErrorText,
     safePictureUrl: safePictureUrl, THEMES: THEMES, hslHex: hslHex, contrast: contrast, normalizeTheme: normalizeTheme, buildTheme: buildTheme
   };
 })(typeof globalThis !== "undefined" ? globalThis : this);
