@@ -493,7 +493,7 @@ var SESS = "dion_staff_sess_v1";   // 管理画面とは別のキー（タブを
 var SEEN = "dion_staff_seen_v1";   // 開いた予約・会話の印だけ（お客様の情報は入れない）
 var TOKEN = "";
 var S = {
-  tenant: null, store: null, stores: [], isMgr: false, myArtists: [], artists: [], tab: "today",
+  tenant: null, store: null, stores: [], tenants: [], isMgr: false, myArtists: [], artists: [], tab: "today",
   today: [], todayFilter: "all", noteFlags: {}, attn: { need: 0 }, unpaid: 0,
   calMonth: null, calRows: [], selDay: null, resvMine: true, resvView: "day",
   convs: [], convErr: null, replyFilter: "mine", replyQuery: "", myCustomers: null, detail: null, draftId: null, medical: false,
@@ -625,10 +625,10 @@ function enter(){
     })
     .then(function(){
       if (!S.tenant){ $("todayBody").innerHTML = emptyHtml("この画面を使う設定がまだありません。", "管理者に「スタッフとしての登録」を頼んでください。"); return; }
-      return sbGet("stores?select=id,name,checkout_start_date&tenant_id=eq." + encodeURIComponent(S.tenant) + "&order=name").then(function(st){
-        S.stores = st || [];
-        if (!S.store && S.isMgr && S.stores.length) S.store = S.stores[0].id;
-        return sbRpc("my_artist_ids", { p_tenant: S.tenant }).then(function(a){ S.myArtists = (a || []).map(function(x){ return x.artist_id; }); }).catch(function(){ S.myArtists = []; });
+      return loadStores().then(function(){
+        if (!S.store && S.isMgr && S.stores.length) S.store = (S.stores.filter(function(x){ return x.tenant_id === S.tenant; })[0] || S.stores[0]).id;
+        if (S.store) S.tenant = store().tenant_id || S.tenant;
+        return loadMyArtists();
       }).then(function(){
         if (!S.store){ $("todayBody").innerHTML = emptyHtml("店が設定されていません。", "管理者に、あなたの店を設定してもらってください。"); return; }
         if (!S.myArtists.length){ S.resvMine = false; S.replyFilter = "all"; }
@@ -638,6 +638,31 @@ function enter(){
     .catch(function(e){ $("todayBody").innerHTML = emptyHtml("読み込めませんでした。", errOf(e)); });
 }
 function store(){ return S.stores.filter(function(x){ return x.id === S.store; })[0] || {}; }
+// 店の一覧。管理者は「扱えるテナント」すべての店（全店管理者＝全店／各社の管理者＝自社の店）。一般スタッフは自分のテナントだけ。
+// 見てよい範囲は DB 側（list_my_tenants と RLS）が決める。画面は返ってきた分を並べるだけ。
+function loadStores(){
+  var tenants = S.isMgr ? sbRpc("list_my_tenants", {}).catch(function(){ return []; }) : Promise.resolve([]);
+  return tenants.then(function(t){
+    S.tenants = (t || []).filter(function(x){ return x && x.tenant_id; });
+    var ids = S.tenants.map(function(x){ return x.tenant_id; });
+    if (ids.indexOf(S.tenant) === -1) ids.unshift(S.tenant);
+    return sbGet("stores?select=id,name,tenant_id,checkout_start_date&tenant_id=in.(" + ids.map(encodeURIComponent).join(",") + ")&order=name");
+  }).then(function(st){ S.stores = st || []; });
+}
+function tenantName(id){ var t = (S.tenants || []).filter(function(x){ return x.tenant_id === id; })[0]; return t ? t.tenant_name : ""; }
+function loadMyArtists(){
+  return sbRpc("my_artist_ids", { p_tenant: S.tenant }).then(function(a){ S.myArtists = (a || []).map(function(x){ return x.artist_id; }); }).catch(function(){ S.myArtists = []; });
+}
+// 店の選択欄。テナントが2つ以上なら、会社ごとにまとめて並べる。
+function storeOptions(){
+  function opt(s){ return '<option value="' + esc(s.id) + '"' + (s.id === S.store ? " selected" : "") + ">" + esc(s.name) + "</option>"; }
+  var tids = [];
+  S.stores.forEach(function(s){ if (tids.indexOf(s.tenant_id) === -1) tids.push(s.tenant_id); });
+  if (tids.length < 2) return S.stores.map(opt).join("");
+  return tids.map(function(tid){
+    return '<optgroup label="' + esc(tenantName(tid) || "店") + '">' + S.stores.filter(function(s){ return s.tenant_id === tid; }).map(opt).join("") + "</optgroup>";
+  }).join("");
+}
 function loadArtists(){
   return sbGet("artists?select=id,name&is_active=eq.true&store_id=eq." + encodeURIComponent(S.store) + "&order=name")
     .then(function(a){ S.artists = a || []; }).catch(function(){ S.artists = []; });
@@ -842,9 +867,11 @@ var BOOK_OPTS = null, BOOK_ARMED = null;
 function loadBookOpts(){
   if (BOOK_OPTS && BOOK_OPTS.store === S.store) return Promise.resolve(BOOK_OPTS);
   var at = S.store;
+  // 全店管理者は他の会社のメニューも読めるので、いま選んでいる会社（テナント）・店の担当に絞る
+  var ids = S.artists.map(function(a){ return a.id; });
   return Promise.all([
-    sbGet("menus?select=id,name&is_active=eq.true&order=name"),
-    sbGet("artist_menus?select=artist_id,menu_id,duration_new_min,duration_retouch_min&is_certified=eq.true")
+    sbGet("menus?select=id,name&is_active=eq.true&tenant_id=eq." + encodeURIComponent(S.tenant) + "&order=name"),
+    ids.length ? sbGet("artist_menus?select=artist_id,menu_id,duration_new_min,duration_retouch_min&is_certified=eq.true&artist_id=in.(" + ids.map(encodeURIComponent).join(",") + ")") : Promise.resolve([])
   ]).then(function(res){ BOOK_OPTS = { store: at, menus: res[0] || [], pairs: res[1] || [] }; return BOOK_OPTS; });
 }
 // pre：次回予約のときに入れておく値（名前・電話・担当・区分）
@@ -1267,7 +1294,7 @@ function showTab(tab){
 }
 function openMenu(){
   var h = sheetHead("メニュー", "") +
-    (S.isMgr && S.stores.length > 1 ? '<div class="field"><label for="storeSel">店</label><select id="storeSel">' + S.stores.map(function(s){ return '<option value="' + esc(s.id) + '"' + (s.id === S.store ? " selected" : "") + ">" + esc(s.name) + "</option>"; }).join("") + "</select></div>" : '<div class="prev"><span class="k">店</span><p>' + esc(store().name || "") + "</p></div>") +
+    (S.isMgr && S.stores.length > 1 ? '<div class="field"><label for="storeSel">店</label><select id="storeSel">' + storeOptions() + "</select></div>" : '<div class="prev"><span class="k">店</span><p>' + esc(store().name || "") + "</p></div>") +
     '<section class="prev" aria-label="色を変える"><span class="k">色を変える</span><div class="themes" role="group" aria-label="色">' + L.THEMES.map(function(t){
       var res = L.buildTheme(t), on = THEME.h === t.h && Math.abs(THEME.v - t.v) < 0.01;
       return '<button type="button" data-act="theme" data-val="' + esc(t.key) + '" aria-pressed="' + on + '"><i style="background:' + (t.key === "mauve" ? res.vio : L.hslHex(t.h, 82, 52)) + '"></i><span class="res" style="background:linear-gradient(90deg,' + res.band1 + "," + res.vio + "," + res["vio-soft"] + ')"></span>' + esc(t.label) + "</button>";
@@ -1349,7 +1376,17 @@ document.addEventListener("change", function(ev){
   if (t.id === "bkArtist") fillBookMenus();
   if (t.id === "bkMenu" && t.value){ var mo = t.options[t.selectedIndex], tr = $("bookForm").querySelector('input[name="bkTreat"][value="' + L.bookingTreatmentForMenu(mo && mo.textContent) + '"]'); if (tr) tr.checked = true; }
   if (t.closest && t.closest("#bookForm")) bookReset();
-  if (t.id === "storeSel"){ S.store = t.value; S.myCustomers = null; S.unpaid = 0; S.calRows = []; $("sheet").close(); loadArtists().then(function(){ showTab(S.tab); loadAttention(); }); }
+  if (t.id === "storeSel"){
+    var prevTenant = S.tenant;
+    S.store = t.value; S.tenant = store().tenant_id || S.tenant;
+    S.myCustomers = null; S.unpaid = 0; S.calRows = []; S.convs = []; S.detail = null; S.shiftArtist = null; S.shiftRows = []; S.shiftSubs = [];
+    clearTimeout(convTimer); $("sheet").close();
+    // 別の会社（テナント）の店へ移ったら「自分の担当」も読み直す（担当が無ければ全員分を見る）
+    (S.tenant !== prevTenant ? loadMyArtists() : Promise.resolve()).then(function(){
+      S.resvMine = S.myArtists.length > 0; S.replyFilter = S.myArtists.length ? "mine" : "all";
+      return loadArtists();
+    }).then(function(){ showTab(S.tab); loadAttention(); });
+  }
   var se = t.getAttribute && t.getAttribute("data-se");
   if (se) SHIFT_EDIT[+t.getAttribute("data-i")][se] = t.value;
 });
