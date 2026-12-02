@@ -345,6 +345,8 @@
     i = i || {};
     var name = String(i.name || "").trim(), phone = String(i.phone || "").trim(), date = String(i.date || ""), time = String(i.time || "");
     if (!storeId) return { error: "店が決まっていません。メニューから店を選んでください。", field: "store" };
+    // 「LINE の友だちから選ぶ」のときは、だれかを選んでいないと進めない（エルメと同じ）
+    if (i.mode === "friend" && !i.customer) return { error: "お客様を検索して選んでください。LINE の友だちでない方は「友だちでない」を選んでください。", field: "customer" };
     if (!name) return { error: "お客様のお名前を入れてください。", field: "name" };
     if (name.length > 100) return { error: "お名前は100文字までです。", field: "name" };
     if (String(i.furigana || "").trim().length > 100) return { error: "フリガナは100文字までです。", field: "furigana" };
@@ -364,8 +366,27 @@
     return { payload: {
       p_store: storeId, p_artist: i.artist, p_menu: i.menu, p_customer_name: name, p_start: start,
       p_treatment_type: treatment, p_reservation_type: type,
-      p_phone: phone || null, p_furigana: String(i.furigana || "").trim() || null, p_memo: String(i.memo || "").trim() || null
+      p_phone: phone || null, p_furigana: String(i.furigana || "").trim() || null, p_memo: String(i.memo || "").trim() || null,
+      // お客様を選んだときだけ LINE とつなぐ。確定メッセージは選んだうえで「送る」のときだけ
+      p_customer: i.mode === "friend" && i.customer ? i.customer : null,
+      p_notify: !!(i.mode === "friend" && i.customer && i.notify)
     } };
+  }
+  // お客様を探す言葉：全角の数字・空白を直し、2文字以上50文字までのときだけ探す。だめなら ""
+  function bookingSearchText(q) {
+    var s = String(q == null ? "" : q).replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).replace(/\u3000/g, " ").trim();
+    return s.length >= 2 && s.length <= 50 ? s : "";
+  }
+  // 検索結果1件の見せ方（LINE の友だち／LINE なしの過去の予約）
+  function bookingCandidate(row) {
+    row = row || {};
+    var line = !!row.customer_id, name = String(row.customer_name || "").trim(), disp = String(row.line_display_name || "").trim();
+    var title = name || disp || "お名前なし";
+    var parts = [];
+    if (line) parts.push(disp && disp !== name ? "LINE：" + disp : "LINE の友だち"); else parts.push("LINE なし（過去の予約）");
+    if (row.phone) parts.push(String(row.phone));
+    if (row.last_start_at) parts.push("前回 " + dayLabel(ymd(row.last_start_at)));
+    return { line: line, blocked: !!row.blocked, title: title, sub: parts.join(" ・ "), initial: title.charAt(0) };
   }
   // 施術の長さ（担当×メニューの決まり。無ければ DB と同じ 60 分）
   function bookingDuration(pair, treatment) {
@@ -395,6 +416,8 @@
     if (c.indexOf("artist_not_in_store") !== -1) return "その担当はこの店にいません。選び直してください。";
     if (c.indexOf("menu_not_in_tenant") !== -1) return "そのメニューはこの店では使えません。選び直してください。";
     if (c.indexOf("store_not_found") !== -1) return "店が見つかりません。開き直してください。";
+    if (c.indexOf("customer_not_found") !== -1) return "選んだお客様がこの店で見つかりません。検索し直してください。";
+    if (c.indexOf("customer_name_required") !== -1) return "お客様のお名前を入れてください。";
     return errorText(c);
   }
 
@@ -457,7 +480,7 @@
     shiftForDay: shiftForDay, buildShiftDays: buildShiftDays, submissionLabel: submissionLabel, yen: yen,
     PAY_METHODS: PAY_METHODS, DIFF_REASONS: DIFF_REASONS, buildCheckout: buildCheckout,
     bookingTreatmentForMenu: bookingTreatmentForMenu, bookingMenus: bookingMenus, buildManualBooking: buildManualBooking,
-    bookingDuration: bookingDuration, timeOffOverlaps: timeOffOverlaps, timeOffHit: timeOffHit, timeOffWhen: timeOffWhen, bookingErrorText: bookingErrorText,
+    bookingDuration: bookingDuration, bookingSearchText: bookingSearchText, bookingCandidate: bookingCandidate, timeOffOverlaps: timeOffOverlaps, timeOffHit: timeOffHit, timeOffWhen: timeOffWhen, bookingErrorText: bookingErrorText,
     safePictureUrl: safePictureUrl, THEMES: THEMES, hslHex: hslHex, contrast: contrast, normalizeTheme: normalizeTheme, buildTheme: buildTheme
   };
 })(typeof globalThis !== "undefined" ? globalThis : this);
