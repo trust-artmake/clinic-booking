@@ -410,6 +410,13 @@ svg.m.lip{color:var(--lip)}svg.m.retouch{color:var(--retouch)}
 .mine-t{justify-self:end;margin-top:-6px;border:1px solid var(--glass-edge);background:rgba(255,255,255,.75);border-radius:99px;min-height:44px;padding:0 12px 0 16px;display:inline-flex;align-items:center;gap:4px;font-size:12.5px;font-weight:700;color:var(--vio-deep)}
 .cal.small .c{min-height:44px}.cal.small .c .dn{width:32px;height:32px;font-size:15px}
 .sum li{grid-template-columns:10px 28px minmax(0,1fr) auto}
+/* 予約を入れる（電話予約・次回予約） */
+.req{font-size:11px;font-weight:800;color:var(--alert);margin-left:6px}
+.field select:disabled{color:var(--sub)}
+.book-cta .plus{width:24px;height:24px}
+#bookForm .opts{display:grid;grid-template-columns:1fr 1fr}
+#bookForm .opts span{justify-content:center;width:100%}
+#bookForm [aria-invalid="true"]{outline:2px solid var(--alert);outline-offset:0}
 /* 色を変える（メニューの中） */
 .themes{display:grid;grid-template-columns:repeat(5,1fr);gap:12px 6px}
 .themes button{border:0;background:transparent;display:grid;justify-items:center;gap:5px;font-size:12px;font-weight:700;color:var(--ink);min-height:var(--tap);padding:0}
@@ -779,7 +786,8 @@ function renderResv(){
   setTop("予約", "", false);
   var rows = S.resvMine ? mineFilter(S.calRows) : S.calRows, today = L.ymd(new Date()), now = Date.now();
   var byDay = {}; rows.forEach(function(r){ if (r.status === "cancelled") return; var d = L.ymd(r.start_at); (byDay[d] = byDay[d] || []).push(r); });
-  var h = '<div class="seg" role="group" aria-label="表示"><button type="button" data-act="resv-view" data-val="day" aria-pressed="' + (S.resvView !== "month") + '">日別</button><button type="button" data-act="resv-view" data-val="month" aria-pressed="' + (S.resvView === "month") + '">月別</button></div>';
+  var h = '<div class="seg" role="group" aria-label="表示"><button type="button" data-act="resv-view" data-val="day" aria-pressed="' + (S.resvView !== "month") + '">日別</button><button type="button" data-act="resv-view" data-val="month" aria-pressed="' + (S.resvView === "month") + '">月別</button></div>' +
+    '<button type="button" class="cta soft book-cta" data-act="book-open"><span class="plus">' + ICON.plus + "</span>予約を入れる（電話・次回）</button>";
   if (S.resvView === "month"){
     h += '<div class="dnav"><button type="button" class="arw" data-act="cal-month" data-val="-1" aria-label="前の月">' + ICON.l + '</button><b class="num">' + esc(L.monthLabel(S.calMonth)) + '</b><button type="button" class="arw" data-act="cal-month" data-val="1" aria-label="次の月">' + ICON.r + "</button></div>";
     if (S.myArtists.length) h += mineToggle();
@@ -826,6 +834,102 @@ function calHtml(byDay, today, small){
     }).join("") + '</div><div class="lg"><span><i style="background:var(--brow)"></i>眉</span><span><i style="background:var(--retouch)"></i>リタッチ</span><span><i style="background:var(--lip)"></i>リップ</span></div></section>';
 }
 
+/* ---------- 予約を入れる（電話予約・次回予約・シート）2026-12-02 ----------
+   管理画面の「電話予約を登録する」と同じ RPC create_manual_reservation を使う（新しい DB の変更なし）。
+   line_uid を入れない＝お客様に LINE は届かない。席数・同じ担当の重なり・料金と時間は DB が決める。
+   休み・不在と重なるときは、注意を出して「もう一度押す」で入れる（管理画面の確認ダイアログの代わり）。 */
+var BOOK_OPTS = null, BOOK_ARMED = null;
+function loadBookOpts(){
+  if (BOOK_OPTS && BOOK_OPTS.store === S.store) return Promise.resolve(BOOK_OPTS);
+  var at = S.store;
+  return Promise.all([
+    sbGet("menus?select=id,name&is_active=eq.true&order=name"),
+    sbGet("artist_menus?select=artist_id,menu_id,duration_new_min,duration_retouch_min&is_certified=eq.true")
+  ]).then(function(res){ BOOK_OPTS = { store: at, menus: res[0] || [], pairs: res[1] || [] }; return BOOK_OPTS; });
+}
+// pre：次回予約のときに入れておく値（名前・電話・担当・区分）
+function openBooking(pre){
+  pre = pre || {}; BOOK_ARMED = null;
+  var today = L.ymd(new Date()), mine = S.artists.filter(function(a){ return S.myArtists.indexOf(a.id) !== -1; });
+  var artist = pre.artist || (mine.length === 1 ? mine[0].id : "");
+  var date = pre.date !== undefined ? pre.date : (S.selDay && S.selDay >= today ? S.selDay : "");
+  var radio = function(name, label, list, cur){
+    return '<div class="field"><span class="lab" id="lb-' + esc(name) + '">' + esc(label) + '</span><div class="opts" role="radiogroup" aria-labelledby="lb-' + esc(name) + '">' + list.map(function(o){
+      return '<label><input type="radio" name="' + esc(name) + '" value="' + esc(o[0]) + '"' + (cur === o[0] ? " checked" : "") + "><span>" + esc(o[1]) + "</span></label>";
+    }).join("") + "</div></div>";
+  };
+  var h = sheetHead(pre.title || "予約を入れる", pre.sub || "電話予約・次回予約") +
+    '<form class="form" id="bookForm" novalidate>' +
+    '<div class="field"><label for="bkName">お客様のお名前<span class="req">必須</span></label><input id="bkName" maxlength="100" autocomplete="off" aria-required="true" placeholder="例）山田 花子" value="' + esc(pre.name || "") + '"></div>' +
+    '<div class="field"><label for="bkKana">フリガナ</label><input id="bkKana" maxlength="100" autocomplete="off" placeholder="例）ヤマダ ハナコ" value="' + esc(pre.furigana || "") + '"></div>' +
+    '<div class="field"><label for="bkPhone">電話番号</label><input id="bkPhone" type="tel" inputmode="tel" maxlength="20" autocomplete="off" placeholder="例）090-1234-5678" value="' + esc(pre.phone || "") + '"></div>' +
+    '<div class="field"><label for="bkArtist">担当<span class="req">必須</span></label><select id="bkArtist" aria-required="true"><option value="">選んでください</option>' +
+      S.artists.map(function(a){ return '<option value="' + esc(a.id) + '"' + (a.id === artist ? " selected" : "") + ">" + esc(a.name) + "</option>"; }).join("") + "</select></div>" +
+    '<div class="field"><label for="bkMenu">メニュー<span class="req">必須</span></label><select id="bkMenu" aria-required="true" disabled><option value="">読み込んでいます…</option></select></div>' +
+    radio("bkTreat", "区分（2回目以降はリタッチ）", [["new", "新規"], ["retouch", "リタッチ"]], pre.treatment === "retouch" ? "retouch" : "new") +
+    radio("bkType", "料金", [["normal", "通常"], ["monitor", "モニター"]], "normal") +
+    '<div class="two"><div class="field"><label for="bkDate">日にち<span class="req">必須</span></label><input type="date" id="bkDate" aria-required="true" min="' + esc(today) + '" value="' + esc(date) + '"></div>' +
+    '<div class="field"><label for="bkTime">時刻<span class="req">必須</span></label><input type="time" id="bkTime" step="900" aria-required="true" value="' + esc(pre.time || "") + '"></div></div>' +
+    '<div class="field"><label for="bkMemo">メモ（任意）</label><textarea id="bkMemo" maxlength="500" placeholder="例）電話で受付。前回より少し濃いめ希望">' + esc(pre.memo || "") + "</textarea></div>" +
+    '<div class="warnbox" id="bkWarn" role="alert" hidden></div>' +
+    '<div class="err" id="bkErr" role="alert"></div><button type="submit" class="cta" id="bkSubmit">この内容で予約を入れる</button>' +
+    '<p class="fine">ここで入れた予約は、お客様に LINE で届きません。日時はお電話や対面でお伝えください。</p></form>';
+  openSheet("booking", null, h);
+  loadBookOpts().then(function(){ if (SHEET.type === "booking") fillBookMenus(pre.menu); })
+    .catch(function(e){ var er = $("bkErr"); if (er) er.textContent = "メニューを読み込めませんでした。" + errOf(e); });
+}
+// 担当に合うメニューだけを出す（選んでいたメニューがまだ使えれば残す）
+function fillBookMenus(keep){
+  var sel = $("bkMenu"); if (!sel || !BOOK_OPTS) return;
+  var artist = $("bkArtist").value, cur = keep || sel.value, list = L.bookingMenus(BOOK_OPTS.menus, BOOK_OPTS.pairs, artist);
+  sel.innerHTML = '<option value="">' + (!artist ? "先に担当を選んでください" : list.length ? "選んでください" : "この担当のメニューがありません") + "</option>" +
+    list.map(function(m){ return '<option value="' + esc(m.id) + '"' + (m.id === cur ? " selected" : "") + ">" + esc(m.name) + "</option>"; }).join("");
+  sel.disabled = !list.length;
+}
+function bookReset(){ BOOK_ARMED = null; var w = $("bkWarn"), b = $("bkSubmit"); if (w) w.hidden = true; if (b){ b.classList.remove("arm"); b.textContent = "この内容で予約を入れる"; } }
+function submitBooking(f){
+  var err = $("bkErr"), btn = $("bkSubmit"); if (btn.disabled) return;
+  var checked = function(n){ var x = f.querySelector('input[name="' + n + '"]:checked'); return x ? x.value : ""; };
+  var built = L.buildManualBooking({ name: $("bkName").value, furigana: $("bkKana").value, phone: $("bkPhone").value, artist: $("bkArtist").value, menu: $("bkMenu").value,
+    date: $("bkDate").value, time: $("bkTime").value, treatment: checked("bkTreat"), type: checked("bkType"), memo: $("bkMemo").value }, S.store);
+  f.querySelectorAll('[aria-invalid="true"]').forEach(function(x){ x.removeAttribute("aria-invalid"); });
+  if (built.error){
+    // まちがった欄のすぐ下に出し、その欄へ移る（画面の外にあっても気づける）
+    var FIELD = { name: "bkName", furigana: "bkKana", phone: "bkPhone", artist: "bkArtist", menu: "bkMenu", date: "bkDate", time: "bkTime", memo: "bkMemo" }[built.field], target = FIELD ? $(FIELD) : null;
+    err.textContent = built.error;
+    if (target){ target.setAttribute("aria-invalid", "true"); target.closest(".field").appendChild(err); target.focus(); target.scrollIntoView({ block: "center" }); }
+    return;
+  }
+  err.textContent = ""; btn.parentNode.insertBefore(err, btn);
+  var p = built.payload, key = JSON.stringify(p), at = S.store;
+  btn.disabled = true; btn.textContent = BOOK_ARMED === key ? "予約を入れています…" : "休み・不在を確かめています…";
+  var pair = (BOOK_OPTS && BOOK_OPTS.pairs || []).filter(function(x){ return x.artist_id === p.p_artist && x.menu_id === p.p_menu; })[0];
+  var mins = L.bookingDuration(pair, p.p_treatment_type), end = new Date(Date.parse(p.p_start) + mins * 60000).toISOString();
+  var check = BOOK_ARMED === key ? Promise.resolve("") : sbRpc("list_time_off", { p_store: p.p_store, p_from: p.p_start, p_to: end })
+    .then(function(rows){ var hit = L.timeOffHit(rows, p.p_artist, p.p_start, mins); return hit ? (artistName(p.p_artist) || "この担当") + "さんの " + L.timeOffWhen(hit) + " の休み・不在と重なっています。" : ""; })
+    .catch(function(){ return "休み・不在を確かめられませんでした。シフトを別に確かめてください。"; });
+  check.then(function(warn){
+    if (at !== S.store || SHEET.type !== "booking") return;
+    if (warn){
+      BOOK_ARMED = key; btn.disabled = false; btn.classList.add("arm"); btn.textContent = "それでも入れる（もう一度押す）";
+      var w = $("bkWarn"); w.innerHTML = "<b>" + esc(warn) + "</b><span>このままでよければ、もう一度押してください。</span>"; w.hidden = false; return;
+    }
+    btn.textContent = "予約を入れています…";
+    return sbRpc("create_manual_reservation", p).then(function(){
+      var day = p.p_start.slice(0, 10), when = jpDate(day) + " " + p.p_start.slice(11, 16);
+      $("sheet").close();
+      S.calMonth = day.slice(0, 7); S.selDay = day; S.resvView = "day";
+      if (S.myArtists.indexOf(p.p_artist) === -1) S.resvMine = false;
+      toast(when + " に予約を入れました。");
+      if (S.tab === "resv"){ $("resvBody").innerHTML = '<div class="skel"></div>'; loadCal(); } else showTab("resv");
+      if (day === L.ymd(new Date())) loadToday();
+    });
+  }).catch(function(e){
+    var er = $("bkErr"); if (er) er.textContent = L.bookingErrorText((e && e.code || "") + " " + (e && e.message || ""));
+    bookReset(); btn.disabled = false;
+  });
+}
+
 /* ---------- 予約の詳細＋施術メモ（シート） ---------- */
 var SHEET = { type: null, id: null };
 function findResv(id){ return S.today.concat(S.calRows).filter(function(r){ return r.id === id; })[0] || null; }
@@ -851,6 +955,8 @@ function openResv(id, focus, keep){
       (canSale ? '<button type="button" class="cta" data-act="sale-for" data-id="' + esc(id) + '">この方の売上を報告する</button>' : "") +
       '<button type="button" class="cta quiet" data-act="undo-outcome" data-id="' + esc(id) + '">記録を取り消す</button>';
   }
+  // 施術の日に、そのまま次回の予約を入れる（名前・電話・担当を引き継ぐ。区分はリタッチ）
+  h += '<button type="button" class="cta soft" data-act="book-next" data-id="' + esc(id) + '">' + ICON.plus + "この方の次回予約を入れる</button>";
   h += '<div class="sec" id="noteSec"><span>施術メモ</span></div><div id="noteArea"><div class="skel"></div></div>';
   openSheet("resv", id, h);
   loadNotes(id, focus === "note" && !keep);
@@ -1191,6 +1297,11 @@ document.addEventListener("click", function(ev){
     case "undo-outcome": setOutcome(id, ""); break;
     case "sale-for": $("sheet").close(); S.sales.sel = id; showTab("sales"); break;
     case "resv-mine": S.resvMine = val === "true"; renderResv(); break;
+    case "book-open": openBooking(); break;
+    case "book-next":
+      var nr = findResv(id); if (!nr) break;
+      openBooking({ title: "次回予約を入れる", sub: L.honor(nr.customer_name) + " ・ お客様に LINE は届きません", name: nr.customer_name, phone: nr.phone, artist: S.artists.some(function(a){ return a.id === nr.artist_id; }) ? nr.artist_id : "", treatment: "retouch", date: "" });
+      break;
     case "cal-month": S.calMonth = L.addMonths(S.calMonth, +val); S.selDay = S.calMonth === L.ymd(new Date()).slice(0, 7) ? L.ymd(new Date()) : S.calMonth + "-01"; $("resvBody").innerHTML = '<div class="skel"></div>'; loadCal(); break;
     case "sel-day": S.selDay = val; S.resvView = "day"; renderResv(); window.scrollTo({ top: 0, behavior: "smooth" }); break;
     case "resv-view": S.resvView = val === "month" ? "month" : "day"; renderResv(); break;
@@ -1223,6 +1334,7 @@ document.addEventListener("click", function(ev){
 document.addEventListener("input", function(ev){
   if (ev.target && ev.target.id === "vividRange"){ setTheme({ h: THEME.h, v: +ev.target.value }); return; }
   var t = ev.target; if (!t) return;
+  if (t.closest && t.closest("#bookForm")) bookReset();
   if (t.id === "replySearch"){ S.replyQuery = t.value; clearTimeout(searchTimer); searchTimer = setTimeout(function(){ loadConvs().then(function(){ var i = $("replySearch"); if (i){ i.focus(); var v = i.value; i.value = ""; i.value = v; } }); }, 350); }
   if (t.id === "saleAmount"){
     var sid = $("saleForm").getAttribute("data-id"), sel = S.sales.unchecked.filter(function(v){ return v.id === sid; })[0];
@@ -1234,12 +1346,16 @@ document.addEventListener("input", function(ev){
 document.addEventListener("change", function(ev){
   var t = ev.target; if (!t) return;
   if (t.id === "shiftArtistSel"){ S.shiftArtist = t.value; loadShift(); }
+  if (t.id === "bkArtist") fillBookMenus();
+  if (t.id === "bkMenu" && t.value){ var mo = t.options[t.selectedIndex], tr = $("bookForm").querySelector('input[name="bkTreat"][value="' + L.bookingTreatmentForMenu(mo && mo.textContent) + '"]'); if (tr) tr.checked = true; }
+  if (t.closest && t.closest("#bookForm")) bookReset();
   if (t.id === "storeSel"){ S.store = t.value; S.myCustomers = null; S.unpaid = 0; S.calRows = []; $("sheet").close(); loadArtists().then(function(){ showTab(S.tab); loadAttention(); }); }
   var se = t.getAttribute && t.getAttribute("data-se");
   if (se) SHIFT_EDIT[+t.getAttribute("data-i")][se] = t.value;
 });
 document.addEventListener("submit", function(ev){
   var f = ev.target; if (!f) return;
+  if (f.id === "bookForm"){ ev.preventDefault(); submitBooking(f); return; }
   if (f.id === "noteForm"){
     ev.preventDefault();
     var fd = new FormData(f), id = f.getAttribute("data-id");
