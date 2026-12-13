@@ -4640,7 +4640,8 @@ function currentStoreSlug(){
 /* テナント横断は platform_admin(仁義)のみ可能（patch-20）。画面は常に「選択中の店」だけを映すため、
    tenant_id 列を持つテーブルの GET には選択中テナントの絞り込みを必ず重ねる。
    一般スタッフは RLS が自テナントに限定済み＝同じ条件の無害な重ね掛け（挙動不変）。 */
-var TENANT_SCOPED_TABLES = { reservation_checkouts:1, stores:1, menus:1, artists:1, reviews:1, ref_sources:1, artist_shifts:1, reservations:1, customers:1 };
+/* ★app_settings（店ごとの設定値）も対象（2026-12-11：店舗情報が別の店の値で出た事故の再発防止）。 */
+var TENANT_SCOPED_TABLES = { reservation_checkouts:1, stores:1, menus:1, artists:1, reviews:1, ref_sources:1, artist_shifts:1, reservations:1, customers:1, app_settings:1 };
 /* REST GET（PostgREST）。配列 JSON を返す */
 function sbGet(path){
   var table = String(path).split(/[?&/]/)[0];
@@ -9664,23 +9665,47 @@ function setLoadAiContext(){
   });
 }
 
-/* 店舗情報3キーを app_settings から読む（is_set 関係なく、value だけ拾う） */
+/* 店舗情報3キーを app_settings から読む（is_set 関係なく、value だけ拾う）。
+   ★必ず開いている店(TENANT_ID)で絞る（2026-12-11 実画面：全店管理者が薬院を開くと久留米の住所が出た。
+     絞らずに読むと RLS で全店分が返り、最後の行で上書きされる→そのまま保存すると別の店の内容で上書き）。
+   ・念のため返ってきた行も tenant_id で選び直す。
+   ・読み込めた店を SET_AICTX_INFO_TENANT に覚え、保存はその店と今の店が同じ時だけ通す
+     （読み込み失敗＝空欄のまま保存して消す／店の切替直後に前の店の値を書く、を防ぐ）。 */
+var SET_AICTX_INFO_TENANT = null; // 店舗情報を読み込めた店（保存してよい店）
+var SET_AICTX_INFO_SEQ = 0;       // 読み込みの回数（古い返事を捨てる）
 function setLoadAiContextInfo(){
-  return sbGet('app_settings?select=key,value&key=in.(store_address,store_access,store_facility_note)')
+  var tid = TENANT_ID;
+  var seq = ++SET_AICTX_INFO_SEQ;
+  SET_AICTX_INFO_TENANT = null;
+  if (!tid) return Promise.resolve();
+  return sbGet('app_settings?select=tenant_id,key,value&tenant_id=eq.'+encodeURIComponent(tid)+'&key=in.(store_address,store_access,store_facility_note)')
     .then(function(rows){
-      rows = rows || [];
+      if (seq !== SET_AICTX_INFO_SEQ || tid !== TENANT_ID) return; // 返事を待つ間に店が変わった＝捨てる
+      if (!Array.isArray(rows)) throw new Error('店舗情報の形が想定外です');
       var map = {};
-      rows.forEach(function(r){ map[r.key] = String(r.value||''); });
+      rows.forEach(function(r){
+        if (r && String(r.tenant_id||'').toLowerCase() === String(tid).toLowerCase()) map[r.key] = String(r.value||'');
+      });
       var a = document.getElementById('set-aictx-addr');     if (a) a.value = map.store_address || '';
       var b = document.getElementById('set-aictx-access');   if (b) b.value = map.store_access || '';
       var c = document.getElementById('set-aictx-facility'); if (c) c.value = map.store_facility_note || '';
+      SET_AICTX_INFO_TENANT = tid;
     })
-    .catch(function(){ /* 初回は空で良い */ });
+    .catch(function(err){
+      if (seq !== SET_AICTX_INFO_SEQ) return;
+      SET_AICTX_INFO_TENANT = null;
+      if (setHandleAuth(err)) return;
+      setMsg('set-aictxInfoMsg','店舗情報を読み込めませんでした（'+setReason(err)+'）。空欄のまま保存すると消えてしまうため、画面を開き直すまで保存できません。', false);
+    });
 }
 
 /* 店舗情報3キーを app_settings に upsert（tenant_id,key で衝突マージ） */
 function setSaveAiContextInfo(){
   if (!TENANT_ID){ setMsg('set-aictxInfoMsg','テナントが選ばれていません。', false); return; }
+  if (SET_AICTX_INFO_TENANT !== TENANT_ID){
+    setMsg('set-aictxInfoMsg','この店の店舗情報を読み込めていないため、保存を止めました。画面を開き直してから保存してください。', false);
+    return;
+  }
   var a = String(((document.getElementById('set-aictx-addr')||{}).value || '')).trim();
   var b = String(((document.getElementById('set-aictx-access')||{}).value || '')).trim();
   var c = String(((document.getElementById('set-aictx-facility')||{}).value || '')).trim();
