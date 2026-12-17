@@ -9559,13 +9559,17 @@ function setSaveStore(id){
    ※店舗フィルタは付けず RLS に委ねる（manager のみ書込可・platform_admin は越境可）。
    ============================================================================ */
 var SET_AI_CTX_STORE = null; // 編集対象の store_id（最初の店）
+var SET_AI_CTX_SEQ = 0;      // 画面全体の読み込み回数（店の切替後に届いた古い返事を捨てる）
 
 function setLoadAiContext(){
   var body = document.getElementById('setBody');
+  var tid = TENANT_ID;
+  var seq = ++SET_AI_CTX_SEQ;
   body.innerHTML = '<div class="set-ph">読み込み中…</div>';
   ensureStoreMap().then(function(){
     return sbGet('stores?select=id,name,rich_menu_image_url,rich_menu_image_size&order=name');
   }).then(function(stores){
+    if (seq !== SET_AI_CTX_SEQ || tid !== TENANT_ID) return; // 待つ間に店が変わった＝前の店の画面を出さない
     stores = stores || [];
     if (!stores.length){
       body.innerHTML = '<div class="set-ph">店舗が登録されていません。先に「お店の基本」で店舗を作成してください。</div>';
@@ -9601,14 +9605,20 @@ function setLoadAiContext(){
         + '<button type="button" class="set-save" id="set-judge-save">検査役のモードを保存</button>'
         + '<div class="crm-emsg" id="set-judge-msg"></div></div>';
     }
-    // 店舗情報3フィールド＋リッチメニュー編集枠
+    // 店舗情報＋リッチメニュー編集枠
     var h = picker + judgeCard
       + '<div class="set-card set-aictx">'
       +   '<div class="set-name">📍 店舗情報（AIがお客様に伝える内容）</div>'
-      +   '<div class="set-hint" style="margin:2px 0 8px">お客様から「場所どこ？」「アクセスは？」と聞かれたときに AI が答える情報です。</div>'
+      +   '<div class="set-hint" style="margin:2px 0 8px">場所・支払い方法・駐車場などの質問に使う情報です。同じテナントの店舗で共有します。各欄240文字以内で入力してください。</div>'
       +   '<label>住所</label><input type="text" id="set-aictx-addr" placeholder="例）福岡県北九州市小倉北区京町1-2-24 201号">'
       +   '<label>アクセス（最寄駅・徒歩時間）</label><input type="text" id="set-aictx-access" placeholder="例）JR小倉駅から徒歩約8分">'
       +   '<label>施設の補足（間借り・別院名表示などの注意）</label><textarea id="set-aictx-facility" rows="2" placeholder="例）銀座美容クリニック小倉院に間借り。地図表示は別院名になります"></textarea>'
+      +   '<label for="set-aictx-payment">支払い方法</label><textarea id="set-aictx-payment" maxlength="240" rows="2"></textarea>'
+      +   '<label for="set-aictx-parking">駐車場</label><textarea id="set-aictx-parking" maxlength="240" rows="2"></textarea>'
+      +   (window.IS_PLATFORM_ADMIN === true
+            ? '<label for="set-aictx-addons">AI返信の追加機能（全店管理者用）</label><input type="text" id="set-aictx-addons" maxlength="240" placeholder="pay,hist,cancel,ack,nudge">'
+              + '<div class="set-hint">pay 料金・支払い・駐車場、hist 会話履歴、cancel キャンセル、ack お礼、nudge スタッフへの追加通知。使う機能を半角カンマで区切ります。空欄で全てオフ。1店舗のみのテナントで v4 の場合に有効です。</div>'
+            : '')
       +   '<div class="set-acts" style="margin-top:12px">'
       +     '<button type="button" class="set-btn set-primary" data-act="aictx_save_info">💾 店舗情報を保存</button>'
       +   '</div>'
@@ -9655,17 +9665,18 @@ function setLoadAiContext(){
         setLoadAiContext();
       });
     }
-    // 店舗情報3キーを読み込み
+    // 店舗情報を読み込み
     setLoadAiContextInfo(sid);
     // リッチメニュー行を読み込み
     setLoadAiContextRichMenu(sid);
   }).catch(function(err){
+    if (seq !== SET_AI_CTX_SEQ || tid !== TENANT_ID) return;
     if (setHandleAuth(err)) return;
     body.innerHTML = '<div class="set-ph set-err">取得に失敗しました<br>'+esc(setReason(err))+'</div>';
   });
 }
 
-/* 店舗情報3キーを app_settings から読む（is_set 関係なく、value だけ拾う）。
+/* 店舗情報を app_settings から読む。追加欄は無効な値を再有効化しない。
    ★必ず開いている店(TENANT_ID)で絞る（2026-12-11 実画面：全店管理者が薬院を開くと久留米の住所が出た。
      絞らずに読むと RLS で全店分が返り、最後の行で上書きされる→そのまま保存すると別の店の内容で上書き）。
    ・念のため返ってきた行も tenant_id で選び直す。
@@ -9673,22 +9684,37 @@ function setLoadAiContext(){
      （読み込み失敗＝空欄のまま保存して消す／店の切替直後に前の店の値を書く、を防ぐ）。 */
 var SET_AICTX_INFO_TENANT = null; // 店舗情報を読み込めた店（保存してよい店）
 var SET_AICTX_INFO_SEQ = 0;       // 読み込みの回数（古い返事を捨てる）
+var SET_AICTX_INFO_EXTRA = {payment_method:'set-aictx-payment',parking_note:'set-aictx-parking',ai_v4_addons:'set-aictx-addons'};
+var SET_AICTX_INFO_LOADED = {}; // 追加欄は読み込み後に編集したものだけ保存
 function setLoadAiContextInfo(){
   var tid = TENANT_ID;
   var seq = ++SET_AICTX_INFO_SEQ;
   SET_AICTX_INFO_TENANT = null;
+  SET_AICTX_INFO_LOADED = {};
   if (!tid) return Promise.resolve();
-  return sbGet('app_settings?select=tenant_id,key,value&tenant_id=eq.'+encodeURIComponent(tid)+'&key=in.(store_address,store_access,store_facility_note)')
+  var extraKeys = Object.keys(SET_AICTX_INFO_EXTRA).filter(function(key){
+    return key !== 'ai_v4_addons' || (typeof window !== 'undefined' && window.IS_PLATFORM_ADMIN === true);
+  });
+  return sbGet('app_settings?select=tenant_id,key,value,is_set&tenant_id=eq.'+encodeURIComponent(tid)+'&key=in.(store_address,store_access,store_facility_note,'+extraKeys.join(',')+')')
     .then(function(rows){
       if (seq !== SET_AICTX_INFO_SEQ || tid !== TENANT_ID) return; // 返事を待つ間に店が変わった＝捨てる
       if (!Array.isArray(rows)) throw new Error('店舗情報の形が想定外です');
       var map = {};
       rows.forEach(function(r){
-        if (r && String(r.tenant_id||'').toLowerCase() === String(tid).toLowerCase()) map[r.key] = String(r.value||'');
+        if (!r || String(r.tenant_id||'').toLowerCase() !== String(tid).toLowerCase()) return;
+        if (extraKeys.indexOf(r.key) >= 0 && r.is_set === false) return;
+        map[r.key] = String(r.value||'');
       });
       var a = document.getElementById('set-aictx-addr');     if (a) a.value = map.store_address || '';
       var b = document.getElementById('set-aictx-access');   if (b) b.value = map.store_access || '';
       var c = document.getElementById('set-aictx-facility'); if (c) c.value = map.store_facility_note || '';
+      extraKeys.forEach(function(key){
+        var field = document.getElementById(SET_AICTX_INFO_EXTRA[key]);
+        if (!field) return;
+        // 値をHTMLに連結しない。& 等も入力値のまま往復させる。
+        field.value = map[key] || '';
+        SET_AICTX_INFO_LOADED[key] = field.value.trim();
+      });
       SET_AICTX_INFO_TENANT = tid;
     })
     .catch(function(err){
@@ -9699,7 +9725,7 @@ function setLoadAiContextInfo(){
     });
 }
 
-/* 店舗情報3キーを app_settings に upsert（tenant_id,key で衝突マージ） */
+/* 店舗情報を app_settings に upsert（tenant_id,key で衝突マージ） */
 function setSaveAiContextInfo(){
   if (!TENANT_ID){ setMsg('set-aictxInfoMsg','テナントが選ばれていません。', false); return; }
   if (SET_AICTX_INFO_TENANT !== TENANT_ID){
@@ -9717,6 +9743,16 @@ function setSaveAiContextInfo(){
     { tenant_id: TENANT_ID, key:'store_access',        value:b, is_set: !!b },
     { tenant_id: TENANT_ID, key:'store_facility_note', value:c, is_set: !!c },
   ];
+  var loaded = SET_AICTX_INFO_LOADED;
+  for (var key of Object.keys(loaded)){
+    if (key === 'ai_v4_addons' && window.IS_PLATFORM_ADMIN !== true) continue;
+    var field = document.getElementById(SET_AICTX_INFO_EXTRA[key]);
+    if (!field) continue;
+    var value = field.value.trim();
+    if (value === loaded[key]) continue;
+    if (value.length > 240){ setMsg('set-aictxInfoMsg','各欄は240文字以内にしてください。', false); return; }
+    rows.push({tenant_id:TENANT_ID, key:key, value:value, is_set:!!value});
+  }
   // app_settings は主キー (tenant_id, key) → on_conflict 指定で merge upsert
   fetch(SB_URL+"/rest/v1/app_settings?on_conflict=tenant_id,key", {
     method:"POST",
@@ -9724,7 +9760,11 @@ function setSaveAiContextInfo(){
     body: JSON.stringify(rows)
   })
     .then(function(res){ if(!res.ok) return res.text().then(function(t){ throw new Error(t||("HTTP "+res.status)); }); })
-    .then(function(){ setMsg('set-aictxInfoMsg','✅ 店舗情報を保存しました。AIの返答に反映されます。', true); })
+    .then(function(){
+      if (loaded !== SET_AICTX_INFO_LOADED || rows[0].tenant_id !== TENANT_ID) return;
+      rows.forEach(function(row){ if (row.key in loaded) loaded[row.key] = row.value; });
+      setMsg('set-aictxInfoMsg','✅ 店舗情報を保存しました。', true);
+    })
     .catch(function(err){ if (setHandleAuth(err)) return; setMsg('set-aictxInfoMsg', setReason(err), false); });
 }
 
@@ -9774,12 +9814,14 @@ function rmPushHistory(){
   rmUpdateHistoryButtons();
 }
 function rmUndo(){
+  if (!setAiContextRichMenuLoadedHere()) return; // 読み込み中・失敗中は触らせない
   if (SET_AICTX_RM_HISTORY_PTR <= 0) return;
   SET_AICTX_RM_HISTORY_PTR--;
   rmRestoreRows(SET_AICTX_RM_HISTORY[SET_AICTX_RM_HISTORY_PTR]);
   setRenderAiContextRichMenu();
 }
 function rmRedo(){
+  if (!setAiContextRichMenuLoadedHere()) return;
   if (SET_AICTX_RM_HISTORY_PTR >= SET_AICTX_RM_HISTORY.length - 1) return;
   SET_AICTX_RM_HISTORY_PTR++;
   rmRestoreRows(SET_AICTX_RM_HISTORY[SET_AICTX_RM_HISTORY_PTR]);
@@ -9843,12 +9885,31 @@ function rmDefaultArea(nextIndex){
     area_height: slotH
   };
 }
+/* リッチメニューのボタン行を読む。
+   ★2026-12-18 全店管理者が読み込みの途中で店を切り替えると、前の店の行が今の店の画面に出て、
+     そのまま保存すると前の店の行が今の店へ書き換わるおそれがあった（Astra レビューの指摘・本番にあった不具合）。
+   ・読み込み開始時の店（テナント＋店舗）と回数を覚え、違う返事は捨てる。
+   ・読み込めた店を SET_AICTX_RM_LOADED に覚え、保存はその店と今の店が同じ時だけ通す。 */
+var SET_AICTX_RM_SEQ = 0;       // リッチメニュー読み込みの回数（古い返事を捨てる）
+var SET_AICTX_RM_LOADED = null; // 読み込めた店 {tenant, store}（保存してよい店）
 function setLoadAiContextRichMenu(storeId){
   var box = document.getElementById('set-aictxRmList');
-  if (!box) return;
-  sbGet('rich_menu_buttons?select=id,position,label,action_type,action_value,description,area_x,area_y,area_width,area_height&store_id=eq.'+encodeURIComponent(storeId)+'&order=position.asc')
+  if (!box) return Promise.resolve();
+  var tid = TENANT_ID;
+  var seq = ++SET_AICTX_RM_SEQ;
+  SET_AICTX_RM_LOADED = null;
+  SET_AICTX_RM_ROWS = [];
+  SET_AICTX_RM_SELECTED = -1;
+  SET_AICTX_RM_HISTORY = [];      // 前の店の編集履歴を「戻す」で出さない
+  SET_AICTX_RM_HISTORY_PTR = -1;
+  if (!tid || !storeId) return Promise.resolve();
+  return sbGet('rich_menu_buttons?select=id,tenant_id,store_id,position,label,action_type,action_value,description,area_x,area_y,area_width,area_height&tenant_id=eq.'+encodeURIComponent(tid)+'&store_id=eq.'+encodeURIComponent(storeId)+'&order=position.asc')
     .then(function(rows){
-      SET_AICTX_RM_ROWS = (rows||[]).map(function(r){ return {
+      if (seq !== SET_AICTX_RM_SEQ || tid !== TENANT_ID || storeId !== SET_AI_CTX_STORE) return; // 待つ間に店が変わった＝捨てる
+      if (!Array.isArray(rows)) throw new Error('リッチメニューの形が想定外です');
+      // 念のため返ってきた行も店で選び直す
+      rows = rows.filter(function(r){ return r && r.store_id === storeId && String(r.tenant_id||'').toLowerCase() === String(tid).toLowerCase(); });
+      SET_AICTX_RM_ROWS = rows.map(function(r){ return {
         id: r.id, position: r.position||0, label: r.label||'',
         action_type: r.action_type||'none', action_value: r.action_value||'',
         description: r.description||'',
@@ -9860,11 +9921,15 @@ function setLoadAiContextRichMenu(storeId){
       SET_AICTX_RM_HISTORY = [];
       SET_AICTX_RM_HISTORY_PTR = -1;
       rmPushHistory();
+      SET_AICTX_RM_LOADED = { tenant: tid, store: storeId };
       setRenderAiContextRichMenu();
     })
     .catch(function(err){
+      if (seq !== SET_AICTX_RM_SEQ) return;
+      SET_AICTX_RM_LOADED = null;
       if (setHandleAuth(err)) return;
-      box.innerHTML = '<div class="set-ph set-err">読み込みに失敗しました<br>'+esc(setReason(err))+'</div>';
+      var b = document.getElementById('set-aictxRmList');
+      if (b) b.innerHTML = '<div class="set-ph set-err">読み込みに失敗しました<br>'+esc(setReason(err))+'</div>';
     });
 }
 
@@ -10152,7 +10217,13 @@ function rmKeydown(e){
 }
 
 function rmPasteImage(e){
-  if (!document.getElementById('set-rm-canvas')) return;
+  // ★2026-12-18 画面に見えている編集枠の店だけに貼る（Astra 指摘：A店の編集枠を開いたままB店のチャットに
+  //   画像を貼ると、隠れたA店の編集枠が受け取ってA店の画像を上書きしていた）。
+  var cv = document.getElementById('set-rm-canvas');
+  if (!cv || !cv.getClientRects().length) return;          // 隠れている（別の画面にいる）
+  var t = e.target;
+  if (t && t !== cv && t.closest && t.closest('input,textarea,[contenteditable="true"]')) return; // 文字欄への貼り付けは邪魔しない
+  if (!setAiContextRichMenuLoadedHere()) return;           // 今の店の編集枠ではない・読み込み中
   var items = (e.clipboardData && e.clipboardData.items) || [];
   for (var i=0;i<items.length;i++){
     if (items[i].kind === 'file' && /^image\//.test(items[i].type || '')){
@@ -10207,6 +10278,7 @@ function setCollectAiContextRichMenu(){
 }
 
 function setAddAiContextRichMenu(){
+  if (!setAiContextRichMenuLoadedHere()){ setMsg('set-aictxRmMsg','読み込みが終わってから追加してください。', false); return; }
   setCollectAiContextRichMenu();
   var maxPos = 0;
   SET_AICTX_RM_ROWS.forEach(function(r){ if(!r._deleted && r.position>maxPos) maxPos = r.position; });
@@ -10222,6 +10294,7 @@ function setAddAiContextRichMenu(){
 }
 
 function setDeleteAiContextRichMenu(idx){
+  if (!setAiContextRichMenuLoadedHere()) return;
   if (!SET_AICTX_RM_ROWS[idx]) return;
   // id 無し（新規行）はその場で消す。id 有りは _deleted フラグだけ立て、保存時に DELETE。
   if (SET_AICTX_RM_ROWS[idx].id) SET_AICTX_RM_ROWS[idx]._deleted = true;
@@ -10233,49 +10306,67 @@ function setDeleteAiContextRichMenu(idx){
 
 function setUploadRichMenuImage(file){
   if (!file || !SET_AI_CTX_STORE){ setMsg('set-aictxRmMsg','店舗が選ばれていません。', false); return; }
+  if (!setAiContextRichMenuLoadedHere()){ setMsg('set-aictxRmMsg','この店のリッチメニューを読み込めてから画像を選んでください。', false); return; }
   if (!/^image\/(png|jpeg)$/.test(file.type || '')){
     setMsg('set-aictxRmMsg','画像は PNG または JPEG を選んでください。', false); return;
   }
   if (file.size > 1024 * 1024){
     setMsg('set-aictxRmMsg','画像は1MB以内にしてください。', false); return;
   }
+  var upStore = SET_AI_CTX_STORE;
+  var upSize = SET_AICTX_RM_IMAGE_SIZE; // 選んだ時の店のサイズ（切替後の店のサイズを使わない）
   var reader = new FileReader();
   reader.onload = function(){
+    if (upStore !== SET_AI_CTX_STORE) return; // 読み終わる前に店が変わった＝上げない
     setMsg('set-aictxRmMsg','画像をアップロード中です…', true);
     fetch(SB_URL + '/functions/v1/manage-rich-menu-image', {
       method:'POST',
       headers:Object.assign({ 'Content-Type':'application/json' }, hdr()),
-      body: JSON.stringify({ action:'upload_image', store_id: SET_AI_CTX_STORE, image_size: SET_AICTX_RM_IMAGE_SIZE, data_url: reader.result })
+      body: JSON.stringify({ action:'upload_image', store_id: upStore, image_size: upSize, data_url: reader.result })
     }).then(function(res){ return res.json().then(function(j){ if(!res.ok || !j.ok) throw new Error(rmApiError(j, 'HTTP '+res.status)); return j; }); })
       .then(function(j){
+        if (upStore !== SET_AI_CTX_STORE) return;
         SET_AICTX_RM_IMAGE_URL = j.url || '';
         setMsg('set-aictxRmMsg','画像を保存しました。続けてボタン範囲を配置してください。', true);
         setRenderAiContextRichMenu();
       })
-      .catch(function(err){ if (setHandleAuth(err)) return; setMsg('set-aictxRmMsg', setReason(err), false); });
+      .catch(function(err){ if (setHandleAuth(err)) return; if (upStore !== SET_AI_CTX_STORE) return; setMsg('set-aictxRmMsg', setReason(err), false); });
   };
-  reader.onerror = function(){ setMsg('set-aictxRmMsg','画像の読み込みに失敗しました。', false); };
+  reader.onerror = function(){ if (upStore !== SET_AI_CTX_STORE) return; setMsg('set-aictxRmMsg','画像の読み込みに失敗しました。', false); };
   reader.readAsDataURL(file);
 }
 
 async function setDeleteRichMenuImage(){
   if (!SET_AI_CTX_STORE) return;
+  var delStore = SET_AI_CTX_STORE;
   if (!(await askConfirm({title:'', body:'リッチメニュー画像を外します。ボタン範囲の入力内容は残ります。よろしいですか？', ok:'外す', cancel:'やめる', danger:true}))) return;
+  if (delStore !== SET_AI_CTX_STORE){ setMsg('set-aictxRmMsg','店が切り替わったため止めました。', false); return; }
   fetch(SB_URL + '/functions/v1/manage-rich-menu-image', {
     method:'POST',
     headers:Object.assign({ 'Content-Type':'application/json' }, hdr()),
-    body: JSON.stringify({ action:'delete_image', store_id: SET_AI_CTX_STORE })
+    body: JSON.stringify({ action:'delete_image', store_id: delStore })
   }).then(function(res){ return res.json().then(function(j){ if(!res.ok || !j.ok) throw new Error(rmApiError(j, 'HTTP '+res.status)); return j; }); })
     .then(function(){
+      if (delStore !== SET_AI_CTX_STORE) return;
       SET_AICTX_RM_IMAGE_URL = '';
       setMsg('set-aictxRmMsg','画像を外しました。', true);
       setRenderAiContextRichMenu();
     })
-    .catch(function(err){ if (setHandleAuth(err)) return; setMsg('set-aictxRmMsg', setReason(err), false); });
+    .catch(function(err){ if (setHandleAuth(err)) return; if (delStore !== SET_AI_CTX_STORE) return; setMsg('set-aictxRmMsg', setReason(err), false); });
 }
 
+function setAiContextRichMenuLoadedHere(){
+  return !!(SET_AICTX_RM_LOADED && TENANT_ID && SET_AI_CTX_STORE
+    && SET_AICTX_RM_LOADED.tenant === TENANT_ID && SET_AICTX_RM_LOADED.store === SET_AI_CTX_STORE);
+}
 async function setSaveAiContextRichMenu(){
   if (!TENANT_ID || !SET_AI_CTX_STORE){ setMsg('set-aictxRmMsg','店舗が選ばれていません。', false); return; }
+  if (!setAiContextRichMenuLoadedHere()){
+    setMsg('set-aictxRmMsg','この店のリッチメニューを読み込めていないため、保存を止めました。画面を開き直してから保存してください。', false);
+    return;
+  }
+  var tid = TENANT_ID;
+  var sid = SET_AI_CTX_STORE;
   setCollectAiContextRichMenu();
   // バリデーション：label 必須／action_type が uri のとき action_value は http(s) のみ／8件以内
   var live = SET_AICTX_RM_ROWS.filter(function(r){ return !r._deleted; });
@@ -10292,16 +10383,21 @@ async function setSaveAiContextRichMenu(){
   if (rmHasOverlap() && !(await askConfirm({title:'', body:'重なっているボタン範囲があります。このまま保存しますか？', ok:'保存する', cancel:'やめる', danger:false}))){
     return;
   }
+  // 確認の間に店が変わっていたら止める（前の店の行を今の店へ書かない）
+  if (tid !== TENANT_ID || sid !== SET_AI_CTX_STORE || !setAiContextRichMenuLoadedHere()){
+    setMsg('set-aictxRmMsg','店が切り替わったため保存を止めました。もう一度保存してください。', false);
+    return;
+  }
   // 操作を3群に分ける
   var inserts = [], updates = [], deletes = [];
-  var sid = SET_AI_CTX_STORE;
+  var where = '&tenant_id=eq.'+encodeURIComponent(tid)+'&store_id=eq.'+encodeURIComponent(sid);
   SET_AICTX_RM_ROWS.forEach(function(r){
     if (r._deleted){
       if (r.id) deletes.push(r.id);
       return;
     }
     var payload = {
-      tenant_id: TENANT_ID, store_id: sid,
+      tenant_id: tid, store_id: sid,
       position: Number.isFinite(r.position)?r.position:0,
       label: String(r.label||'').trim(),
       action_type: String(r.action_type||'none'),
@@ -10318,14 +10414,15 @@ async function setSaveAiContextRichMenu(){
   });
   var ops = [];
   if (inserts.length) ops.push(sbInsert('rich_menu_buttons', inserts));
-  updates.forEach(function(u){ ops.push(sbUpdate('rich_menu_buttons','id=eq.'+encodeURIComponent(u.id), u.patch)); });
-  if (deletes.length) ops.push(sbDelete('rich_menu_buttons','id=in.('+deletes.map(encodeURIComponent).join(',')+')'));
-  Promise.all(ops)
+  updates.forEach(function(u){ ops.push(sbUpdate('rich_menu_buttons','id=eq.'+encodeURIComponent(u.id)+where, u.patch)); });
+  if (deletes.length) ops.push(sbDelete('rich_menu_buttons','id=in.('+deletes.map(encodeURIComponent).join(',')+')'+where));
+  return Promise.all(ops)
     .then(function(){
+      if (tid !== TENANT_ID || sid !== SET_AI_CTX_STORE) return; // 保存中に店が変わった＝今の画面は触らない
       setMsg('set-aictxRmMsg','✅ リッチメニューを保存しました。AIの返答に反映されます。', true);
       setLoadAiContextRichMenu(sid);
     })
-    .catch(function(err){ if (setHandleAuth(err)) return; setMsg('set-aictxRmMsg', setReason(err), false); });
+    .catch(function(err){ if (setHandleAuth(err)) return; if (tid !== TENANT_ID || sid !== SET_AI_CTX_STORE) return; setMsg('set-aictxRmMsg', setReason(err), false); });
 }
 
 /* ============================================================================
