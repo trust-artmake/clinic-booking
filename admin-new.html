@@ -9616,8 +9616,8 @@ function setLoadAiContext(){
       +   '<label for="set-aictx-payment">支払い方法</label><textarea id="set-aictx-payment" maxlength="240" rows="2"></textarea>'
       +   '<label for="set-aictx-parking">駐車場</label><textarea id="set-aictx-parking" maxlength="240" rows="2"></textarea>'
       +   (window.IS_PLATFORM_ADMIN === true
-            ? '<label for="set-aictx-addons">AI返信の追加機能（全店管理者用）</label><input type="text" id="set-aictx-addons" maxlength="240" placeholder="pay,hist,cancel,ack,nudge">'
-              + '<div class="set-hint">pay 料金・支払い・駐車場、hist 会話履歴、cancel キャンセル、ack お礼、nudge スタッフへの追加通知。使う機能を半角カンマで区切ります。空欄で全てオフ。1店舗のみのテナントで v4 の場合に有効です。</div>'
+            ? '<label for="set-aictx-addons">AI返信の追加機能（全店管理者用）</label><input type="text" id="set-aictx-addons" maxlength="240" placeholder="pay,hist,cancel,ack,nudge,resv">'
+              + '<div class="set-hint">pay 料金・支払い・駐車場、hist 会話履歴、cancel キャンセル、ack お礼、nudge スタッフへの追加通知、resv お客様本人の予約を見て答える（変更の希望はスタッフへ引き継ぎ、対応完了にするまでAIは止まります）。使う機能を半角カンマで区切ります。空欄で全てオフ。1店舗のみのテナントで v4 の場合に有効です。</div>'
             : '')
       +   '<div class="set-acts" style="margin-top:12px">'
       +     '<button type="button" class="set-btn set-primary" data-act="aictx_save_info">💾 店舗情報を保存</button>'
